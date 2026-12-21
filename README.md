@@ -49,7 +49,7 @@ python skill/api-opportunity-radar/scripts/radar.py site --root my-radar --outpu
 运行测试：
 
 ```bash
-node --test tests/core.test.mjs
+node --test tests/*.test.mjs
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 

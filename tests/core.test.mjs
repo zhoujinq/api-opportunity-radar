@@ -76,3 +76,16 @@ test('markdown keeps sources, review status, growth evidence and disclaimer', ()
 test('HTML escaping protects user-configurable content', () => {
   assert.equal(core.escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
 });
+
+test('opportunity validation accepts trimmed HTTPS URLs and rejects empty host', () => {
+  const padded = {
+    name: 'Test Org',
+    source: { url: '  https://github.com/org/repo  ' },
+    signal: 'Public release',
+    hypothesis: 'Needs validation',
+    buyer: 'Platform lead',
+    nextAction: 'Interview maintainer'
+  };
+  assert.equal(core.validateOpportunity(padded).length, 0);
+  assert.ok(core.validateOpportunity({ ...padded, source: { url: 'https://bad url' } }).includes('source.url'));
+});

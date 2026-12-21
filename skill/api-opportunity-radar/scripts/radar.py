@@ -14,6 +14,7 @@ TEMPLATE_DIR = SKILL_DIR / 'assets' / 'workspace-template'
 SITE_TEMPLATE = SKILL_DIR / 'assets' / 'site-template.html'
 FONT_DIR = SKILL_DIR / 'assets' / 'fonts'
 STATUS_LABELS = {'pending': '待人工审核', 'follow': '进入跟进', 'hold': '暂缓'}
+HTTPS_URL_RE = re.compile(r'^https://\S+$', re.IGNORECASE)
 
 
 def read_json(path: Path) -> Any:
@@ -43,33 +44,63 @@ def validate_workspace(root: Path) -> list[str]:
         data = load_workspace(root)
     except (OSError, json.JSONDecodeError) as exc:
         return [f'workspace: {exc}']
+
     config = data['config']
-    for key in ('name', 'focus', 'period'):
-        if not str(config.get(key, '')).strip():
-            errors.append(f'config.{key}')
-    try:
-        limit = int(config.get('maxCards', 0))
-        if not 1 <= limit <= 10:
+    opportunities = data['opportunities']
+    growth = data['growth']
+
+    limit: int | None = None
+    if not isinstance(config, dict):
+        errors.append('config')
+    else:
+        for key in ('name', 'focus', 'period'):
+            if not str(config.get(key, '') or '').strip():
+                errors.append(f'config.{key}')
+        raw_limit = config.get('maxCards')
+        if isinstance(raw_limit, bool):
             errors.append('config.maxCards')
-    except (TypeError, ValueError):
-        errors.append('config.maxCards')
-    if len(data['opportunities']) > int(config.get('maxCards', 10)):
-        errors.append('opportunities.maxCards')
-    for index, item in enumerate(data['opportunities']):
-        for key in ('name', 'signal', 'hypothesis', 'buyer', 'nextAction'):
-            if not str(item.get(key, '')).strip():
-                errors.append(f'opportunities[{index}].{key}')
-        url = str(item.get('source', {}).get('url', ''))
-        if not url.startswith('https://') or ' ' in url:
-            errors.append(f'opportunities[{index}].source.url')
-        if item.get('status', 'pending') not in STATUS_LABELS:
-            errors.append(f'opportunities[{index}].status')
-    for index, item in enumerate(data['growth']):
-        for key in ('lesson', 'project', 'conversation', 'evidence', 'businessLink', 'nextExperiment'):
-            if not str(item.get(key, '')).strip():
-                errors.append(f'growth[{index}].{key}')
-        if 'rawTranscript' in item:
-            errors.append(f'growth[{index}].rawTranscript')
+        else:
+            try:
+                parsed = int(raw_limit)
+                if 1 <= parsed <= 10:
+                    limit = parsed
+                else:
+                    errors.append('config.maxCards')
+            except (TypeError, ValueError):
+                errors.append('config.maxCards')
+
+    if not isinstance(opportunities, list):
+        errors.append('opportunities')
+    else:
+        if limit is not None and len(opportunities) > limit:
+            errors.append('opportunities.maxCards')
+        for index, item in enumerate(opportunities):
+            if not isinstance(item, dict):
+                errors.append(f'opportunities[{index}]')
+                continue
+            for key in ('name', 'signal', 'hypothesis', 'buyer', 'nextAction'):
+                if not str(item.get(key, '') or '').strip():
+                    errors.append(f'opportunities[{index}].{key}')
+            source = item.get('source')
+            url = str(source.get('url', '') or '').strip() if isinstance(source, dict) else ''
+            if not HTTPS_URL_RE.match(url):
+                errors.append(f'opportunities[{index}].source.url')
+            if item.get('status', 'pending') not in STATUS_LABELS:
+                errors.append(f'opportunities[{index}].status')
+
+    if not isinstance(growth, list):
+        errors.append('growth')
+    else:
+        for index, item in enumerate(growth):
+            if not isinstance(item, dict):
+                errors.append(f'growth[{index}]')
+                continue
+            for key in ('lesson', 'project', 'conversation', 'evidence', 'businessLink', 'nextExperiment'):
+                if not str(item.get(key, '') or '').strip():
+                    errors.append(f'growth[{index}].{key}')
+            if 'rawTranscript' in item:
+                errors.append(f'growth[{index}].rawTranscript')
+
     return errors
 
 
@@ -122,9 +153,19 @@ def write_site(root: Path, output: Path) -> None:
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     data = load_workspace(root)
-    payload = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
+    payload = (
+        json.dumps(data, ensure_ascii=False)
+        .replace('</', '<\\/')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
     template = SITE_TEMPLATE.read_text(encoding='utf-8')
-    html, replacements = re.subn(r'const INITIAL_DATA = [\s\S]*?;\n', f'const INITIAL_DATA = {payload};\n', template, count=1)
+    html, replacements = re.subn(
+        r'const INITIAL_DATA = [\s\S]*?;\n',
+        lambda _: f'const INITIAL_DATA = {payload};\n',
+        template,
+        count=1,
+    )
     if replacements != 1:
         raise ValueError('Site template is missing the INITIAL_DATA block')
     (output / 'index.html').write_text(html, encoding='utf-8')

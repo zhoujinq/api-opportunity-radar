@@ -305,7 +305,8 @@
       function validateOpportunity(item = {}) {
         const errors = [];
         for (const key of ['name', 'signal', 'hypothesis', 'buyer', 'nextAction']) if (!clean(item[key])) errors.push(key);
-        if (!item.source || !clean(item.source.url) || !/^https:\/\/[^\s]+$/i.test(item.source.url)) errors.push('source.url');
+        const url = item.source ? clean(item.source.url) : '';
+        if (!url || !/^https:\/\/[^\s]+$/i.test(url)) errors.push('source.url');
         return errors;
       }
       function validateGrowth(item = {}) {
@@ -393,8 +394,9 @@
       }
       function openDialog(id) {
         const dialog = document.getElementById(id);
+        const form = dialog.querySelector('form');
+        if (form) showError(form, '');
         if (id === 'settings-dialog') {
-          const form = $('#settings-form');
           for (const key of ['name', 'focus', 'period', 'maxCards']) form.elements[key].value = state.config[key];
         }
         dialog.showModal();
@@ -431,7 +433,7 @@
       });
       $('#opportunity-form').addEventListener('submit', event => {
         event.preventDefault(); const form = event.currentTarget; const values = formObject(form);
-        const item = { id: `opp-${Date.now()}`, name: values.name, source: { label: '手动添加 · 公开来源', url: values.url }, signal: values.signal, hypothesis: values.hypothesis, buyer: values.buyer, nextAction: values.nextAction, status: 'pending', scores: { signal: 3, fit: 3, timing: 3, access: 3 } };
+        const item = { id: `opp-${Date.now()}`, name: values.name.trim(), source: { label: '手动添加 · 公开来源', url: values.url.trim() }, signal: values.signal, hypothesis: values.hypothesis, buyer: values.buyer, nextAction: values.nextAction, status: 'pending', scores: { signal: 3, fit: 3, timing: 3, access: 3 } };
         const errors = RadarCore.validateOpportunity(item);
         if (errors.length) { showError(form, errors.includes('source.url') ? '请补全字段，并使用有效的 HTTPS 公开来源。' : '请补全所有必填字段。'); return; }
         if (state.opportunities.length >= state.config.maxCards) { showError(form, `本周最多保留 ${state.config.maxCards} 张卡，请先暂缓或导出后再整理。`); return; }
