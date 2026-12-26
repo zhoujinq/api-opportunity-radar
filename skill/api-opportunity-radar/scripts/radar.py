@@ -32,6 +32,10 @@ def is_safe_https_url(value: Any) -> bool:
         return False
     if parsed.username or parsed.password:
         return False
+    try:
+        parsed.port
+    except ValueError:
+        return False
     return True
 
 
@@ -52,7 +56,7 @@ def markdown_link(source: Any) -> str:
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding='utf-8'))
+    return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
 def init_workspace(target: Path) -> None:
@@ -71,12 +75,31 @@ def load_workspace(root: Path) -> dict[str, Any]:
     }
 
 
+def check_ids(items: list[Any], label: str) -> list[str]:
+    # Each card needs a stable string id, unique within its list, so review buttons target the right card.
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        value = item.get('id')
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f'{label}[{index}].id')
+            continue
+        key = value.strip()
+        if key in seen:
+            errors.append(f'{label}[{index}].id.duplicate')
+        seen.add(key)
+    return errors
+
+
 def validate_workspace(root: Path) -> list[str]:
     root = Path(root)
     errors: list[str] = []
     try:
         data = load_workspace(root)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError, UnicodeDecodeError and oversized integers.
         return [f'workspace: {exc}']
 
     config = data['config']
@@ -122,6 +145,7 @@ def validate_workspace(root: Path) -> list[str]:
             status = item.get('status', 'pending')
             if not isinstance(status, str) or status not in STATUS_LABELS:
                 errors.append(f'opportunities[{index}].status')
+        errors.extend(check_ids(opportunities, 'opportunities'))
 
     if not isinstance(growth, list):
         errors.append('growth')
@@ -135,6 +159,7 @@ def validate_workspace(root: Path) -> list[str]:
                     errors.append(f'growth[{index}].{key}')
             if 'rawTranscript' in item:
                 errors.append(f'growth[{index}].rawTranscript')
+        errors.extend(check_ids(growth, 'growth'))
 
     return errors
 
@@ -177,6 +202,11 @@ def write_report(root: Path, output: Path) -> None:
     if errors:
         raise ValueError('Invalid workspace: ' + ', '.join(errors))
     output = Path(output)
+    sources = [Path(root) / name for name in ('config.json', 'opportunities.json', 'growth.json')]
+    protected = {source.resolve() for source in sources}
+    same_file = output.exists() and any(source.exists() and output.samefile(source) for source in sources)
+    if output.resolve() in protected or same_file:
+        raise ValueError(f'Refusing to overwrite workspace data file: {output}')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(build_report(load_workspace(root)), encoding='utf-8')
 

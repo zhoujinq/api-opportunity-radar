@@ -1,4 +1,5 @@
 import test from 'node:test';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -331,5 +332,59 @@ test('E2E: broken localStorage, unsafe links and review focus stay usable', { sk
   } finally {
     await page.close();
     server.close();
+  }
+});
+
+test('E2E: embedded duplicate or numeric ids, IDN sources and long unbroken text stay usable', { skip: !fs.existsSync(CHROME) }, async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'radar-r22-'));
+  const siteDir = path.join(tmpDir, 'site');
+  fs.cpSync(ROOT, siteDir, { recursive: true, filter: src => !src.includes(path.sep + '.git') });
+  const indexPath = path.join(siteDir, 'index.html');
+  let html = fs.readFileSync(indexPath, 'utf8');
+  const block = html.match(/const INITIAL_DATA = (\{[\s\S]*?\n    \});\n/);
+  assert.ok(block, 'INITIAL_DATA block');
+  const data = vm.runInNewContext(`(${block[1]})`);
+  data.opportunities[0].id = 1;
+  data.opportunities[1].id = 1;
+  delete data.opportunities[2].id;
+  data.opportunities[0].source.url = 'https://例子.测试/path';
+  data.opportunities[1].buyer = 'b'.repeat(160);
+  data.opportunities[1].nextAction = 'n'.repeat(240);
+  data.opportunities[1].signal = 'https://example.com/' + 'a'.repeat(560);
+  data.growth[0].evidence = 'G'.repeat(600);
+  html = html.replace(block[0], 'const INITIAL_DATA = ' + JSON.stringify(data) + ';\n');
+  fs.writeFileSync(indexPath, html, 'utf8');
+
+  const { server, port } = await serveDir(siteDir);
+  const page = await launchPage('http://127.0.0.1:' + port + '/', 1440, 900);
+  const statuses = "[...document.querySelectorAll('.opportunity')].map(a => a.querySelector('h3').textContent + ':' + a.querySelector('.status').textContent)";
+  try {
+    const ids = await page.evalJs("[...document.querySelectorAll('.opportunity')].map(a => a.dataset.id)");
+    assert.equal(new Set(ids).size, 3, 'embedded ids must be unique: ' + JSON.stringify(ids));
+    await page.evalJs("document.querySelectorAll('.opportunity')[1].querySelector('[data-review=\"follow\"]').click()");
+    assert.deepEqual(await page.evalJs(statuses), ['n8n:待人工审核', 'Dify:进入跟进', 'Flowise:暂缓']);
+    await page.evalJs("document.querySelectorAll('.opportunity')[2].querySelector('[data-review=\"hold\"]').click()");
+    await page.evalJs("document.querySelectorAll('.opportunity')[0].querySelector('[data-review=\"follow\"]').click()");
+    const expected = ['n8n:进入跟进', 'Dify:进入跟进', 'Flowise:暂缓'];
+    assert.deepEqual(await page.evalJs(statuses), expected);
+    assert.equal(await page.evalJs("document.querySelector('#stat-follow').textContent"), '02');
+    await page.reload();
+    assert.deepEqual(await page.evalJs(statuses), expected, 'review choices persist after reload');
+
+    const firstSource = await page.evalJs("(() => { const n = document.querySelector('.opportunity .source-link'); return { tag: n.tagName, href: n.getAttribute('href') }; })()");
+    assert.equal(firstSource.tag, 'A', 'IDN HTTPS source should stay a link');
+    assert.match(firstSource.href, /^https:\/\//);
+
+    for (const [w, h] of [[1440, 900], [390, 844]]) {
+      await page.setViewport(w, h);
+      const size = await page.evalJs('({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })');
+      assert.ok(size.sw <= size.iw, 'long unbroken text must not overflow at ' + w + ': ' + JSON.stringify(size));
+    }
+    assert.deepEqual(page.pageErrors, []);
+    assert.deepEqual(page.consoleErrors, []);
+  } finally {
+    await page.close();
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

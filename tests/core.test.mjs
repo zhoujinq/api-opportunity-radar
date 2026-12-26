@@ -157,3 +157,25 @@ test('summary ignores prototype status names', () => {
   const summary = core.summarize([{ status: '__proto__' }, { status: 'constructor' }, { status: 'follow' }]);
   assert.deepEqual({ ...summary }, { total: 3, pending: 2, follow: 1, hold: 0 });
 });
+
+test('HTTPS check accepts IDN hosts and rejects invalid ports', () => {
+  assert.equal(core.isSafeHttpsUrl('https://例子.测试/path'), true);
+  assert.equal(core.isSafeHttpsUrl('https://xn--fsqu00a.xn--0zwm56d/'), true);
+  for (const url of ['https://example.com:99999/', 'https://example.com:abc/', 'https://[::1]/', 'https://user@例子.测试/']) {
+    assert.equal(core.isSafeHttpsUrl(url), false, url);
+  }
+  assert.equal(core.isSafeHttpsUrl('https://example.com:8443/x'), true);
+});
+
+test('sanitizeState gives embedded cards with numeric, missing or duplicate ids usable ids', () => {
+  const fallback = { config: { name: 'demo' }, opportunities: [], growth: [] };
+  const cleaned = core.sanitizeState({
+    config: { name: 'x' },
+    opportunities: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { name: 'C' }, { id: '1', name: 'D' }],
+    growth: [{ id: 7, lesson: 'L' }]
+  }, fallback);
+  const ids = cleaned.opportunities.map(item => item.id);
+  assert.ok(ids.every(id => typeof id === 'string' && id.length > 0));
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(typeof cleaned.growth[0].id, 'string');
+});

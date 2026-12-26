@@ -76,6 +76,7 @@
     .score-bar{height:2px;background:var(--line);margin-top:8px;max-width:120px}
     .score-bar span{display:block;height:2px;background:var(--accent)}
     .opp-body{min-width:0}
+    .signal,.hypothesis,.meta-value,.evidence-cell,.business-link,.next-experiment,.growth-item h3,.growth-item>div,.board-label,.hero-copy{overflow-wrap:anywhere}
     .signal{font-size:16px;line-height:1.8;margin-bottom:16px}
     .hypothesis{font-size:15px;color:var(--muted);margin-bottom:20px}
     .hypothesis strong{color:var(--clay);font-weight:500}
@@ -312,8 +313,10 @@
         if (/[\s<>"'`\\\\]/.test(url)) return false;
         const authority = url.slice(url.indexOf('://') + 3).split(/[/?#]/)[0];
         if (!authority || authority.includes('@')) return false;
-        const host = authority.replace(/:\d+$/, '');
-        return Boolean(host) && /[a-z0-9]/i.test(host) && !host.startsWith('[');
+        const portMatch = authority.match(/:([^:]*)$/);
+        if (portMatch && portMatch[1] !== '' && (!/^\d+$/.test(portMatch[1]) || Number(portMatch[1]) > 65535)) return false;
+        const host = portMatch ? authority.slice(0, -portMatch[0].length) : authority;
+        return Boolean(host) && /[\p{L}\p{N}]/u.test(host) && !host.startsWith('[');
       }
       function validateOpportunity(item = {}) {
         const errors = [];
@@ -414,11 +417,12 @@
     (() => {
       const STORAGE_KEY = 'api-opportunity-radar-v1';
       const clone = value => JSON.parse(JSON.stringify(value));
-      let state = clone(INITIAL_DATA);
+      const demoState = () => RadarCore.sanitizeState(clone(INITIAL_DATA), INITIAL_DATA);
+      let state = demoState();
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) state = RadarCore.sanitizeState(JSON.parse(raw), INITIAL_DATA);
-      } catch (_) { state = clone(INITIAL_DATA); /* A broken local draft never blocks the demo. */ }
+      } catch (_) { state = demoState(); /* A broken local draft never blocks the demo. */ }
       const $ = selector => document.querySelector(selector);
       const $$ = selector => [...document.querySelectorAll(selector)];
       const esc = RadarCore.escapeHtml;
@@ -486,7 +490,7 @@
       $$('[data-open]').forEach(button => button.addEventListener('click', () => openDialog(button.dataset.open)));
       $$('[data-close]').forEach(button => button.addEventListener('click', () => closeDialog(button)));
       $$('[data-action="export"]').forEach(button => button.addEventListener('click', exportMarkdown));
-      $('[data-action="reset"]').addEventListener('click', () => { try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* Reset still restores the demo in memory. */ } state = clone(INITIAL_DATA); render(); toast('已恢复到演示快照。'); });
+      $('[data-action="reset"]').addEventListener('click', () => { try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* Reset still restores the demo in memory. */ } state = demoState(); render(); toast('已恢复到演示快照。'); });
       $('#opportunity-list').addEventListener('click', event => {
         const button = event.target.closest('[data-review]');
         if (!button) return;
