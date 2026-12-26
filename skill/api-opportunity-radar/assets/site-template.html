@@ -292,8 +292,12 @@
   <script id="core-logic">
     const RadarCore = (() => {
       const statusLabels = { pending: '待人工审核', follow: '进入跟进', hold: '暂缓' };
+      const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+      const hasStatus = status => typeof status === 'string' && Object.prototype.hasOwnProperty.call(statusLabels, status);
+      const safeStatus = status => hasStatus(status) ? status : 'pending';
       const clean = (value, fallback = '') => String(value ?? fallback).trim();
       function normalizeConfig(input = {}) {
+        if (!isRecord(input)) input = {};
         const parsed = Number.parseInt(input.maxCards, 10);
         return {
           name: clean(input.name, 'AI 商机雷达') || 'AI 商机雷达',
@@ -302,11 +306,20 @@
           maxCards: Number.isFinite(parsed) ? Math.min(10, Math.max(1, parsed)) : 5
         };
       }
+      function isSafeHttpsUrl(value) {
+        const url = clean(value);
+        if (!/^https:\/\/[^\s/?#]+/i.test(url)) return false;
+        if (/[\s<>"'`\\\\]/.test(url)) return false;
+        const authority = url.slice(url.indexOf('://') + 3).split(/[/?#]/)[0];
+        if (!authority || authority.includes('@')) return false;
+        const host = authority.replace(/:\d+$/, '');
+        return Boolean(host) && /[a-z0-9]/i.test(host) && !host.startsWith('[');
+      }
       function validateOpportunity(item = {}) {
         const errors = [];
         for (const key of ['name', 'signal', 'hypothesis', 'buyer', 'nextAction']) if (!clean(item[key])) errors.push(key);
         const url = item.source ? clean(item.source.url) : '';
-        if (!url || !/^https:\/\/[^\s]+$/i.test(url)) errors.push('source.url');
+        if (!isSafeHttpsUrl(url)) errors.push('source.url');
         return errors;
       }
       function validateGrowth(item = {}) {
@@ -321,29 +334,79 @@
       }
       function reviewSuggestion(item = {}) { return item.archived ? 'hold' : (scoreOpportunity(item) >= 65 ? 'follow' : 'pending'); }
       function setReviewStatus(item, status) {
-        if (!Object.hasOwn(statusLabels, status)) throw new Error('Invalid review status');
+        if (!hasStatus(status)) throw new Error('Invalid review status');
         return { ...item, status };
       }
       function summarize(items = []) {
-        return items.reduce((sum, item) => { sum.total += 1; sum[item.status in statusLabels ? item.status : 'pending'] += 1; return sum; }, { total: 0, pending: 0, follow: 0, hold: 0 });
+        return (Array.isArray(items) ? items : []).reduce((sum, item) => { sum.total += 1; sum[safeStatus(isRecord(item) ? item.status : 'pending')] += 1; return sum; }, { total: 0, pending: 0, follow: 0, hold: 0 });
       }
       function escapeHtml(value) {
         return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
       }
+      function markdownText(value) {
+        return String(value ?? '')
+          .replace(/\r\n|\r|\n|\u2028|\u2029/g, ' ')
+          .replace(/[\\`*_{}\[\]<>#|]/g, '\\$&')
+          .trim();
+      }
+      function markdownLink(source) {
+        const src = isRecord(source) ? source : {};
+        const label = markdownText(src.label) || '公开来源';
+        const url = clean(src.url);
+        if (!isSafeHttpsUrl(url)) return label;
+        return `[${label}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+      }
       function buildMarkdown(configInput, opportunities = [], growth = []) {
-        const config = normalizeConfig(configInput);
-        const lines = [`# ${config.name}`, '', `- 周期：${config.period}`, `- 方向：${config.focus}`, '- 口径：公开信号为事实来源，商业假设待人工验证；不代表采购意向或实际成交。', '', '## 商机卡', ''];
-        opportunities.forEach((item, index) => {
-          lines.push(`### ${index + 1}. ${item.name}`, '', `- 审核状态：${statusLabels[item.status] || statusLabels.pending}`, `- 公开信号：${item.signal}`, `- 来源：[${item.source.label || '公开来源'}](${item.source.url})`, `- 商业假设：${item.hypothesis}`, `- 待验证买方：${item.buyer}`, `- 下一动作：${item.nextAction}`, '');
+        const config = normalizeConfig(isRecord(configInput) ? configInput : {});
+        const lines = [`# ${markdownText(config.name)}`, '', `- 周期：${markdownText(config.period)}`, `- 方向：${markdownText(config.focus)}`, '- 口径：公开信号为事实来源，商业假设待人工验证；不代表采购意向或实际成交。', '', '## 商机卡', ''];
+        (Array.isArray(opportunities) ? opportunities : []).filter(isRecord).forEach((item, index) => {
+          lines.push(`### ${index + 1}. ${markdownText(item.name)}`, '', `- 审核状态：${statusLabels[safeStatus(item.status)]}`, `- 公开信号：${markdownText(item.signal)}`, `- 来源：${markdownLink(item.source)}`, `- 商业假设：${markdownText(item.hypothesis)}`, `- 待验证买方：${markdownText(item.buyer)}`, `- 下一动作：${markdownText(item.nextAction)}`, '');
         });
         lines.push('## 人的成长', '');
-        growth.forEach((item, index) => {
-          lines.push(`### ${index + 1}. ${item.lesson}`, '', `- 来源项目：${item.project}`, `- 对话定位：${item.conversation}`, `- 证据与边界：${item.evidence}`, `- 商业关联：${item.businessLink}`, `- 下一实验：${item.nextExperiment}`, '');
+        (Array.isArray(growth) ? growth : []).filter(isRecord).forEach((item, index) => {
+          lines.push(`### ${index + 1}. ${markdownText(item.lesson)}`, '', `- 来源项目：${markdownText(item.project)}`, `- 对话定位：${markdownText(item.conversation)}`, `- 证据与边界：${markdownText(item.evidence)}`, `- 商业关联：${markdownText(item.businessLink)}`, `- 下一实验：${markdownText(item.nextExperiment)}`, '');
         });
         lines.push('---', '由可自定义的商机雷达 Skill 生成；公开分享前请再次脱敏。');
         return lines.join('\n');
       }
-      return { normalizeConfig, validateOpportunity, validateGrowth, scoreOpportunity, reviewSuggestion, setReviewStatus, summarize, escapeHtml, buildMarkdown, statusLabels };
+      function sanitizeState(saved, fallback) {
+        const base = isRecord(fallback) ? fallback : { config: {}, opportunities: [], growth: [] };
+        if (!isRecord(saved) || !isRecord(saved.config) || !Array.isArray(saved.opportunities) || !Array.isArray(saved.growth)) {
+          return JSON.parse(JSON.stringify(base));
+        }
+        const usedIds = new Set();
+        const uniqueId = (value, prefix, index) => {
+          let id = clean(typeof value === 'string' || typeof value === 'number' ? value : '') || `${prefix}-${index + 1}`;
+          while (usedIds.has(id)) id = `${id}-${index + 1}`;
+          usedIds.add(id);
+          return id;
+        };
+        const opportunities = saved.opportunities.filter(isRecord).map((item, index) => {
+          const source = isRecord(item.source) ? item.source : {};
+          const url = clean(source.url);
+          const next = {
+            ...item,
+            id: uniqueId(item.id, 'opp', index),
+            name: clean(item.name),
+            source: { label: clean(source.label) || '公开来源', url: isSafeHttpsUrl(url) ? url : '' },
+            signal: clean(item.signal),
+            hypothesis: clean(item.hypothesis),
+            buyer: clean(item.buyer),
+            nextAction: clean(item.nextAction),
+            status: safeStatus(item.status)
+          };
+          if (!isRecord(item.scores)) delete next.scores;
+          return next;
+        });
+        const growth = saved.growth.filter(isRecord).map((item, index) => {
+          const next = { ...item, id: uniqueId(item.id, 'growth', index) };
+          for (const key of ['lesson', 'project', 'conversation', 'evidence', 'businessLink', 'nextExperiment']) next[key] = clean(item[key]);
+          delete next.rawTranscript;
+          return next;
+        });
+        return { config: normalizeConfig(saved.config), opportunities, growth };
+      }
+      return { normalizeConfig, isSafeHttpsUrl, sanitizeState, validateOpportunity, validateGrowth, scoreOpportunity, reviewSuggestion, setReviewStatus, summarize, escapeHtml, buildMarkdown, statusLabels };
     })();
   </script>
 
@@ -353,9 +416,9 @@
       const clone = value => JSON.parse(JSON.stringify(value));
       let state = clone(INITIAL_DATA);
       try {
-        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-        if (saved && saved.config && Array.isArray(saved.opportunities) && Array.isArray(saved.growth)) state = saved;
-      } catch (_) { /* A broken local draft never blocks the demo. */ }
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) state = RadarCore.sanitizeState(JSON.parse(raw), INITIAL_DATA);
+      } catch (_) { state = clone(INITIAL_DATA); /* A broken local draft never blocks the demo. */ }
       const $ = selector => document.querySelector(selector);
       const $$ = selector => [...document.querySelectorAll(selector)];
       const esc = RadarCore.escapeHtml;
@@ -382,8 +445,8 @@
           const score = RadarCore.scoreOpportunity(item);
           const sourceLabel = item.source.label || '手动添加 · 公开来源';
           return `<article class="opportunity" data-id="${esc(item.id)}">
-            <div class="opp-identity"><span class="status ${esc(item.status)}">${esc(RadarCore.statusLabels[item.status] || '待人工审核')}</span><h3 class="opp-name">${esc(item.name)}</h3><a class="source-link" href="${esc(item.source.url)}" target="_blank" rel="noopener">${esc(sourceLabel)} ↗</a><div class="score">信号整理分 ${score}/100<div class="score-bar" aria-hidden="true"><span style="width:${score}%"></span></div></div></div>
-            <div class="opp-body"><p class="signal">${esc(item.signal)}</p><p class="hypothesis"><strong>假设待核验：</strong>${esc(item.hypothesis)}</p><div class="opp-meta"><div><span class="meta-label">待验证买方</span><p class="meta-value">${esc(item.buyer)}</p></div><div><span class="meta-label">下一动作</span><p class="meta-value">${esc(item.nextAction)}</p></div></div><div class="review-row"><span class="meta-label">分数只用于整理证据，不是成交概率</span><div class="review-buttons"><button class="btn btn-small ${item.status === 'follow' ? 'active' : ''}" type="button" data-review="follow" data-id="${esc(item.id)}" aria-pressed="${item.status === 'follow'}">进入跟进</button><button class="btn btn-small ${item.status === 'hold' ? 'active' : ''}" type="button" data-review="hold" data-id="${esc(item.id)}" aria-pressed="${item.status === 'hold'}">暂缓</button></div></div></div>
+            <div class="opp-identity"><span class="status ${esc(item.status)}">${esc(RadarCore.statusLabels[item.status] || '待人工审核')}</span><h3 class="opp-name">${esc(item.name)}</h3>${RadarCore.isSafeHttpsUrl(item.source.url) ? `<a class="source-link" href="${esc(item.source.url)}" target="_blank" rel="noopener noreferrer">${esc(sourceLabel)} ↗</a>` : `<span class="source-link">${esc(sourceLabel)}（来源不是有效的 HTTPS 链接）</span>`}<div class="score">信号整理分 ${score}/100<div class="score-bar" aria-hidden="true"><span style="width:${score}%"></span></div></div></div>
+            <div class="opp-body"><p class="signal">${esc(item.signal)}</p><p class="hypothesis"><strong>假设待核验：</strong>${esc(item.hypothesis)}</p><div class="opp-meta"><div><span class="meta-label">待验证买方</span><p class="meta-value">${esc(item.buyer)}</p></div><div><span class="meta-label">下一动作</span><p class="meta-value">${esc(item.nextAction)}</p></div></div><div class="review-row"><span class="meta-label">分数只用于整理证据，不是成交概率</span><div class="review-buttons" role="group" aria-label="审核 ${esc(item.name)}"><button class="btn btn-small ${item.status === 'pending' ? 'active' : ''}" type="button" data-review="pending" data-id="${esc(item.id)}" aria-pressed="${item.status === 'pending'}">待审核</button><button class="btn btn-small ${item.status === 'follow' ? 'active' : ''}" type="button" data-review="follow" data-id="${esc(item.id)}" aria-pressed="${item.status === 'follow'}">进入跟进</button><button class="btn btn-small ${item.status === 'hold' ? 'active' : ''}" type="button" data-review="hold" data-id="${esc(item.id)}" aria-pressed="${item.status === 'hold'}">暂缓</button></div></div></div>
           </article>`;
         }).join('');
       }
@@ -403,6 +466,13 @@
       }
       function closeDialog(button) { button.closest('dialog').close(); }
       function formObject(form) { return Object.fromEntries(new FormData(form).entries()); }
+      function uniqueId(prefix) {
+        const used = new Set([...state.opportunities, ...state.growth].map(item => item.id));
+        let id = `${prefix}-${Date.now()}`;
+        let n = 1;
+        while (used.has(id)) id = `${prefix}-${Date.now()}-${n++}`;
+        return id;
+      }
       function showError(form, message) { form.querySelector('.form-error').textContent = message; }
       function exportMarkdown() {
         const markdown = RadarCore.buildMarkdown(state.config, state.opportunities, state.growth);
@@ -416,14 +486,18 @@
       $$('[data-open]').forEach(button => button.addEventListener('click', () => openDialog(button.dataset.open)));
       $$('[data-close]').forEach(button => button.addEventListener('click', () => closeDialog(button)));
       $$('[data-action="export"]').forEach(button => button.addEventListener('click', exportMarkdown));
-      $('[data-action="reset"]').addEventListener('click', () => { localStorage.removeItem(STORAGE_KEY); state = clone(INITIAL_DATA); render(); toast('已恢复到演示快照。'); });
+      $('[data-action="reset"]').addEventListener('click', () => { try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* Reset still restores the demo in memory. */ } state = clone(INITIAL_DATA); render(); toast('已恢复到演示快照。'); });
       $('#opportunity-list').addEventListener('click', event => {
         const button = event.target.closest('[data-review]');
         if (!button) return;
         const index = state.opportunities.findIndex(item => item.id === button.dataset.id);
         if (index < 0) return;
-        state.opportunities[index] = RadarCore.setReviewStatus(state.opportunities[index], button.dataset.review);
+        const reviewId = button.dataset.id;
+        const reviewStatus = button.dataset.review;
+        state.opportunities[index] = RadarCore.setReviewStatus(state.opportunities[index], reviewStatus);
         save(); render();
+        const again = [...document.querySelectorAll('[data-review]')].find(node => node.dataset.id === reviewId && node.dataset.review === reviewStatus);
+        if (again) again.focus();
       });
       $$('dialog').forEach(dialog => dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); }));
       $('#settings-form').addEventListener('submit', event => {
@@ -433,7 +507,7 @@
       });
       $('#opportunity-form').addEventListener('submit', event => {
         event.preventDefault(); const form = event.currentTarget; const values = formObject(form);
-        const item = { id: `opp-${Date.now()}`, name: values.name.trim(), source: { label: '手动添加 · 公开来源', url: values.url.trim() }, signal: values.signal, hypothesis: values.hypothesis, buyer: values.buyer, nextAction: values.nextAction, status: 'pending', scores: { signal: 3, fit: 3, timing: 3, access: 3 } };
+        const item = { id: uniqueId('opp'), name: values.name.trim(), source: { label: '手动添加 · 公开来源', url: values.url.trim() }, signal: values.signal, hypothesis: values.hypothesis, buyer: values.buyer, nextAction: values.nextAction, status: 'pending', scores: { signal: 3, fit: 3, timing: 3, access: 3 } };
         const errors = RadarCore.validateOpportunity(item);
         if (errors.length) { showError(form, errors.includes('source.url') ? '请补全字段，并使用有效的 HTTPS 公开来源。' : '请补全所有必填字段。'); return; }
         if (state.opportunities.length >= state.config.maxCards) { showError(form, `本周最多保留 ${state.config.maxCards} 张卡，请先暂缓或导出后再整理。`); return; }
@@ -441,7 +515,7 @@
       });
       $('#growth-form').addEventListener('submit', event => {
         event.preventDefault(); const form = event.currentTarget; const values = formObject(form);
-        const item = { id: `growth-${Date.now()}`, lesson: values.lesson, project: values.project, conversation: values.conversation, evidence: values.evidence, businessLink: values.businessLink, nextExperiment: values.nextExperiment };
+        const item = { id: uniqueId('growth'), lesson: values.lesson, project: values.project, conversation: values.conversation, evidence: values.evidence, businessLink: values.businessLink, nextExperiment: values.nextExperiment };
         const errors = RadarCore.validateGrowth(item);
         if (errors.length) { showError(form, '请补全成长、项目、对话定位、证据、商业关联和下一实验。'); return; }
         state.growth.push(item); save(); render(); form.reset(); form.closest('dialog').close(); showError(form, ''); toast('成长证据已加入本周复盘。');

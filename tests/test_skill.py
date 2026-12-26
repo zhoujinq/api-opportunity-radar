@@ -104,5 +104,31 @@ class RadarSkillTests(unittest.TestCase):
         self.assertTrue(out.exists())
 
 
+
+
+    def test_https_source_rejects_missing_host_and_markup(self):
+        self.assertTrue(radar.is_safe_https_url('https://github.com/n8n-io/n8n'))
+        for url in ('https:///path', 'https://user@host/', 'https://"a.com', 'https://example.com/<x>', 'javascript:alert(1)'):
+            self.assertFalse(radar.is_safe_https_url(url), url)
+        opp_path = self.workspace / 'opportunities.json'
+        opp = json.loads(opp_path.read_text(encoding='utf-8'))
+        opp[0]['source']['url'] = 'https:///path'
+        opp_path.write_text(json.dumps(opp), encoding='utf-8')
+        self.assertIn('opportunities[0].source.url', radar.validate_workspace(self.workspace))
+
+    def test_report_escapes_markdown_injection(self):
+        opp_path = self.workspace / 'opportunities.json'
+        opp = json.loads(opp_path.read_text(encoding='utf-8'))
+        opp[0]['name'] = 'A\n## 注入标题'
+        opp[0]['source'] = {'label': 'L](javascript:alert(1))', 'url': 'https://a.com/)x'}
+        opp[0]['signal'] = 'line1\n<script>alert(1)</script>'
+        opp_path.write_text(json.dumps(opp, ensure_ascii=False), encoding='utf-8')
+        text = radar.build_report(radar.load_workspace(self.workspace))
+        self.assertNotIn('\n## 注入标题', text)
+        self.assertNotIn('<script>', text)
+        self.assertIn('%29', text)
+        self.assertIn(r'L\](javascript:alert(1))', text)
+        self.assertNotIn('[L](javascript:', text)
+
 if __name__ == '__main__':
     unittest.main()

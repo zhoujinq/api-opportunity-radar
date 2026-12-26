@@ -274,3 +274,62 @@ test('E2E: radar.py exported site with multiline strings renders with 0 errors',
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('E2E: broken localStorage, unsafe links and review focus stay usable', { skip: !fs.existsSync(CHROME) }, async () => {
+  const { server, port } = await serveDir(ROOT);
+  const page = await launchPage('http://127.0.0.1:' + port + '/', 1440, 900);
+  try {
+    const cases = [
+      ['null item', JSON.stringify({ config: { name: 'x' }, opportunities: [null], growth: [] })],
+      ['missing source', JSON.stringify({ config: { name: 'x' }, opportunities: [{ id: 'a', name: 'A', status: 'pending' }], growth: [] })],
+      ['unsafe link', JSON.stringify({ config: { name: 'x' }, opportunities: [{ id: 'a', name: '<img src=x onerror=alert(1)>', source: { label: 'L', url: 'javascript:alert(1)' }, signal: 's', hypothesis: 'h', buyer: 'b', nextAction: 'n', status: 'constructor' }], growth: [null, { lesson: 'ok', project: 'p', conversation: 'c', evidence: 'e', businessLink: 'b', nextExperiment: 'n' }] })]
+    ];
+    for (const [label, raw] of cases) {
+      await page.evalJs(`localStorage.setItem('api-opportunity-radar-v1', ${JSON.stringify(raw)})`);
+      await page.reload();
+      const info = await page.evalJs(`({
+        cards: document.querySelectorAll('.opportunity').length,
+        hrefs: [...document.querySelectorAll('a.source-link')].map(a => a.getAttribute('href')),
+        imgs: document.querySelectorAll('#opportunity-list img, #growth-list img').length,
+        status: [...document.querySelectorAll('.status')].map(s => s.textContent),
+        growth: document.querySelectorAll('.growth-item').length
+      })`);
+      if (label === 'null item') assert.equal(info.cards, 0, 'a null-only draft should drop the broken card without crashing');
+      else assert.ok(info.cards >= 1, label + ' should still render cards');
+      assert.equal(page.pageErrors.length, 0, label + ' page errors: ' + JSON.stringify(page.pageErrors));
+      assert.equal(info.imgs, 0, label + ' must not inject elements');
+      assert.ok(info.hrefs.every(href => /^https:\/\//i.test(href)), label + ' hrefs: ' + JSON.stringify(info.hrefs));
+      assert.ok(info.status.every(text => text === '待人工审核' || text === '进入跟进' || text === '暂缓'), label + ' status ' + JSON.stringify(info.status));
+    }
+
+    await page.evalJs(`localStorage.removeItem('api-opportunity-radar-v1')`);
+    await page.reload();
+    await page.evalJs(`document.querySelector('[data-review="follow"][data-id="n8n"]').focus()`);
+    await page.evalJs(`document.activeElement.click()`);
+    const focused = await page.evalJs(`({ review: document.activeElement?.dataset?.review || '', id: document.activeElement?.dataset?.id || '', follow: document.querySelector('#stat-follow').textContent })`);
+    assert.equal(focused.follow, '01');
+    assert.equal(focused.review, 'follow');
+    assert.equal(focused.id, 'n8n');
+
+    await page.evalJs(`document.querySelector('[data-review="pending"][data-id="n8n"]').click()`);
+    assert.equal(await page.evalJs(`document.querySelector('#stat-follow').textContent`), '00');
+    assert.equal(await page.evalJs(`document.querySelector('.opportunity[data-id="n8n"] .status').textContent`), '待人工审核');
+
+    await page.setViewport(390, 844);
+    const mobile = await page.evalJs(`({
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      buttons: document.querySelectorAll('.opportunity[data-id="n8n"] [data-review]').length,
+      minHeight: Math.min(...[...document.querySelectorAll('.review-buttons .btn')].map(b => b.getBoundingClientRect().height))
+    })`);
+    assert.equal(mobile.overflow, false);
+    assert.equal(mobile.buttons, 3);
+    assert.ok(mobile.minHeight >= 44, 'mobile review buttons should be at least 44px tall, got ' + mobile.minHeight);
+
+    assert.deepEqual(page.consoleErrors, [], 'Expected 0 console errors');
+    assert.deepEqual(page.pageErrors, [], 'Expected 0 page errors');
+    assert.deepEqual(page.badResponses, [], 'Expected 0 HTTP >= 400 responses');
+  } finally {
+    await page.close();
+    server.close();
+  }
+});
