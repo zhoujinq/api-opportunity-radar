@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -15,10 +16,47 @@ SITE_TEMPLATE = SKILL_DIR / 'assets' / 'site-template.html'
 FONT_DIR = SKILL_DIR / 'assets' / 'fonts'
 STATUS_LABELS = {'pending': '待人工审核', 'follow': '进入跟进', 'hold': '暂缓'}
 HTTPS_URL_RE = re.compile(r'^https://\S+$', re.IGNORECASE)
+UNSAFE_URL_CHARS = re.compile(r'[\s<>"\'`\\\\]')
+MARKDOWN_SPECIALS = re.compile(r'([\\\\`*_{}\[\]<>#|])')
+
+
+def is_safe_https_url(value: Any) -> bool:
+    url = str(value or '').strip()
+    if not HTTPS_URL_RE.match(url) or UNSAFE_URL_CHARS.search(url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != 'https' or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    try:
+        parsed.port
+    except ValueError:
+        return False
+    return True
+
+
+def markdown_text(value: Any) -> str:
+    text = str(value if value is not None else '')
+    text = re.sub(r'\r\n|\r|\n|\u2028|\u2029', ' ', text)
+    return MARKDOWN_SPECIALS.sub(lambda match: '\\' + match.group(1), text).strip()
+
+
+def markdown_link(source: Any) -> str:
+    src = source if isinstance(source, dict) else {}
+    label = markdown_text(src.get('label')) or '公开来源'
+    url = str(src.get('url', '') or '').strip()
+    if not is_safe_https_url(url):
+        return label
+    safe_url = url.replace('(', '%28').replace(')', '%29')
+    return f'[{label}]({safe_url})'
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding='utf-8'))
+    return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
 def init_workspace(target: Path) -> None:
@@ -37,12 +75,31 @@ def load_workspace(root: Path) -> dict[str, Any]:
     }
 
 
+def check_ids(items: list[Any], label: str) -> list[str]:
+    # Each card needs a stable string id, unique within its list, so review buttons target the right card.
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        value = item.get('id')
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f'{label}[{index}].id')
+            continue
+        key = value.strip()
+        if key in seen:
+            errors.append(f'{label}[{index}].id.duplicate')
+        seen.add(key)
+    return errors
+
+
 def validate_workspace(root: Path) -> list[str]:
     root = Path(root)
     errors: list[str] = []
     try:
         data = load_workspace(root)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError, UnicodeDecodeError and oversized integers.
         return [f'workspace: {exc}']
 
     config = data['config']
@@ -83,10 +140,12 @@ def validate_workspace(root: Path) -> list[str]:
                     errors.append(f'opportunities[{index}].{key}')
             source = item.get('source')
             url = str(source.get('url', '') or '').strip() if isinstance(source, dict) else ''
-            if not HTTPS_URL_RE.match(url):
+            if not is_safe_https_url(url):
                 errors.append(f'opportunities[{index}].source.url')
-            if item.get('status', 'pending') not in STATUS_LABELS:
+            status = item.get('status', 'pending')
+            if not isinstance(status, str) or status not in STATUS_LABELS:
                 errors.append(f'opportunities[{index}].status')
+        errors.extend(check_ids(opportunities, 'opportunities'))
 
     if not isinstance(growth, list):
         errors.append('growth')
@@ -100,6 +159,7 @@ def validate_workspace(root: Path) -> list[str]:
                     errors.append(f'growth[{index}].{key}')
             if 'rawTranscript' in item:
                 errors.append(f'growth[{index}].rawTranscript')
+        errors.extend(check_ids(growth, 'growth'))
 
     return errors
 
@@ -107,31 +167,31 @@ def validate_workspace(root: Path) -> list[str]:
 def build_report(data: dict[str, Any]) -> str:
     config = data['config']
     lines = [
-        f"# {config['name']}", '',
-        f"- 周期：{config['period']}",
-        f"- 方向：{config['focus']}",
+        f"# {markdown_text(config['name'])}", '',
+        f"- 周期：{markdown_text(config['period'])}",
+        f"- 方向：{markdown_text(config['focus'])}",
         '- 口径：公开信号为事实来源，商业假设待人工验证；不代表采购意向或实际成交。',
         '', '## 商机卡', '',
     ]
     for index, item in enumerate(data['opportunities'], 1):
         lines.extend([
-            f"### {index}. {item['name']}", '',
-            f"- 审核状态：{STATUS_LABELS.get(item.get('status', 'pending'), '待人工审核')}",
-            f"- 公开信号：{item['signal']}",
-            f"- 来源：[{item['source'].get('label', '公开来源')}]({item['source']['url']})",
-            f"- 商业假设：{item['hypothesis']}",
-            f"- 待验证买方：{item['buyer']}",
-            f"- 下一动作：{item['nextAction']}", '',
+            f"### {index}. {markdown_text(item['name'])}", '',
+            f"- 审核状态：{STATUS_LABELS.get(item.get('status', 'pending') if isinstance(item.get('status', 'pending'), str) else 'pending', '待人工审核')}",
+            f"- 公开信号：{markdown_text(item['signal'])}",
+            f"- 来源：{markdown_link(item.get('source'))}",
+            f"- 商业假设：{markdown_text(item['hypothesis'])}",
+            f"- 待验证买方：{markdown_text(item['buyer'])}",
+            f"- 下一动作：{markdown_text(item['nextAction'])}", '',
         ])
     lines.extend(['## 人的成长', ''])
     for index, item in enumerate(data['growth'], 1):
         lines.extend([
-            f"### {index}. {item['lesson']}", '',
-            f"- 来源项目：{item['project']}",
-            f"- 对话定位：{item['conversation']}",
-            f"- 证据与边界：{item['evidence']}",
-            f"- 商业关联：{item['businessLink']}",
-            f"- 下一实验：{item['nextExperiment']}", '',
+            f"### {index}. {markdown_text(item['lesson'])}", '',
+            f"- 来源项目：{markdown_text(item['project'])}",
+            f"- 对话定位：{markdown_text(item['conversation'])}",
+            f"- 证据与边界：{markdown_text(item['evidence'])}",
+            f"- 商业关联：{markdown_text(item['businessLink'])}",
+            f"- 下一实验：{markdown_text(item['nextExperiment'])}", '',
         ])
     lines.extend(['---', '由可自定义的商机雷达 Skill 生成；公开分享前请再次脱敏。'])
     return '\n'.join(lines)
@@ -142,6 +202,11 @@ def write_report(root: Path, output: Path) -> None:
     if errors:
         raise ValueError('Invalid workspace: ' + ', '.join(errors))
     output = Path(output)
+    sources = [Path(root) / name for name in ('config.json', 'opportunities.json', 'growth.json')]
+    protected = {source.resolve() for source in sources}
+    same_file = output.exists() and any(source.exists() and output.samefile(source) for source in sources)
+    if output.resolve() in protected or same_file:
+        raise ValueError(f'Refusing to overwrite workspace data file: {output}')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(build_report(load_workspace(root)), encoding='utf-8')
 

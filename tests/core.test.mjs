@@ -89,3 +89,93 @@ test('opportunity validation accepts trimmed HTTPS URLs and rejects empty host',
   assert.equal(core.validateOpportunity(padded).length, 0);
   assert.ok(core.validateOpportunity({ ...padded, source: { url: 'https://bad url' } }).includes('source.url'));
 });
+
+test('HTTPS source rejects missing host, credentials and markup characters', () => {
+  assert.equal(core.isSafeHttpsUrl('https://github.com/org/repo'), true);
+  assert.equal(core.isSafeHttpsUrl('  HTTPS://ok.com/x  '), true);
+  for (const url of ['https:///path', 'https://', 'https://user@host/', 'javascript:alert(1)', 'http://github.com/org/repo', 'https://"a.com', 'https://example.com/<x>', 'https://a b.com']) {
+    assert.equal(core.isSafeHttpsUrl(url), false, url);
+  }
+});
+
+test('markdown export keeps injected headings, links and HTML on one escaped line', () => {
+  const md = core.buildMarkdown(
+    { name: 'R\n## fake', period: '本周', focus: '方向' },
+    [{
+      name: 'A\n## 注入标题',
+      signal: 'line1\n- injected',
+      status: '__proto__',
+      source: { label: 'L](javascript:alert(1)) [x', url: 'https://a.com/)\n<script>alert(1)</script>' },
+      hypothesis: 'h',
+      buyer: 'b',
+      nextAction: 'n'
+    }],
+    [{ lesson: 'g <script>', project: 'p', conversation: 'c', evidence: 'e', businessLink: 'b', nextExperiment: 'n' }]
+  );
+  assert.equal(md.includes('\n## fake'), false);
+  assert.equal(md.includes('\n## 注入标题'), false);
+  assert.equal(md.includes('javascript:alert(1)'), true);
+  assert.match(md, /\\\]\(javascript:alert\(1\)\)/);
+  assert.equal(md.includes('\\<script\\>'), true);
+  assert.equal(/(^|[^\\])<script>/.test(md), false);
+  assert.match(md, /审核状态：待人工审核/);
+  assert.match(md, /\\<script\\>/);
+});
+
+test('markdown source links encode parentheses without dropping a normal HTTPS URL', () => {
+  const md = core.buildMarkdown({ name: '雷达' }, [{
+    name: 'Paren',
+    signal: 's', hypothesis: 'h', buyer: 'b', nextAction: 'n', status: 'follow',
+    source: { label: '公开来源', url: 'https://example.com/a(b)' }
+  }], []);
+  assert.match(md, /\[公开来源\]\(https:\/\/example\.com\/a%28b%29\)/);
+  assert.match(md, /进入跟进/);
+});
+
+test('sanitizeState drops broken records, unsafe links and prototype statuses', () => {
+  const fallback = { config: { name: 'demo' }, opportunities: [{ id: 'demo' }], growth: [] };
+  const cleaned = core.sanitizeState({
+    config: { name: 'x' },
+    opportunities: [
+      null,
+      { id: 'a', name: '<b>', source: { url: 'javascript:alert(1)' }, status: 'constructor' },
+      { id: 'a', name: 'B', source: { url: 'https://ok.com' }, status: 'follow' }
+    ],
+    growth: [null, { lesson: 'ok', rawTranscript: 'private' }]
+  }, fallback);
+  assert.equal(cleaned.opportunities.length, 2);
+  assert.equal(cleaned.opportunities[0].source.url, '');
+  assert.equal(cleaned.opportunities[0].status, 'pending');
+  assert.equal(cleaned.opportunities[1].id, 'a-2');
+  assert.equal(cleaned.growth.length, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned.growth[0], 'rawTranscript'), false);
+  const restored = core.sanitizeState({ config: 'bad', opportunities: [], growth: [] }, fallback);
+  assert.equal(restored.config.name, 'demo');
+});
+
+test('summary ignores prototype status names', () => {
+  const summary = core.summarize([{ status: '__proto__' }, { status: 'constructor' }, { status: 'follow' }]);
+  assert.deepEqual({ ...summary }, { total: 3, pending: 2, follow: 1, hold: 0 });
+});
+
+test('HTTPS check accepts IDN hosts and rejects invalid ports', () => {
+  assert.equal(core.isSafeHttpsUrl('https://例子.测试/path'), true);
+  assert.equal(core.isSafeHttpsUrl('https://xn--fsqu00a.xn--0zwm56d/'), true);
+  for (const url of ['https://example.com:99999/', 'https://example.com:abc/', 'https://[::1]/', 'https://user@例子.测试/']) {
+    assert.equal(core.isSafeHttpsUrl(url), false, url);
+  }
+  assert.equal(core.isSafeHttpsUrl('https://example.com:8443/x'), true);
+});
+
+test('sanitizeState gives embedded cards with numeric, missing or duplicate ids usable ids', () => {
+  const fallback = { config: { name: 'demo' }, opportunities: [], growth: [] };
+  const cleaned = core.sanitizeState({
+    config: { name: 'x' },
+    opportunities: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { name: 'C' }, { id: '1', name: 'D' }],
+    growth: [{ id: 7, lesson: 'L' }]
+  }, fallback);
+  const ids = cleaned.opportunities.map(item => item.id);
+  assert.ok(ids.every(id => typeof id === 'string' && id.length > 0));
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(typeof cleaned.growth[0].id, 'string');
+});
