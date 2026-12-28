@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import shutil
@@ -36,6 +37,15 @@ def is_safe_https_url(value: Any) -> bool:
         parsed.port
     except ValueError:
         return False
+    # Keep bracketed hosts aligned with the page: only browser-usable IPv6 literals.
+    if parsed.netloc.startswith('['):
+        address = parsed.hostname or ''
+        if '%' in address:
+            return False
+        try:
+            ipaddress.IPv6Address(address)
+        except ValueError:
+            return False
     return True
 
 

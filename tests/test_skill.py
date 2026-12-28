@@ -210,5 +210,12 @@ class RadarRound22Tests(unittest.TestCase):
         self.assertTrue(radar.is_safe_https_url('https://example.com:8443/x'))
         self.assertTrue(radar.is_safe_https_url('https://例子.测试/path'))
 
+    def test_https_source_accepts_ipv6_literals_the_page_can_keep(self):
+        for url in ('https://[::1]/', 'https://[2001:db8::1]/docs', 'https://[2001:db8::1]:8443/x', 'https://[::ffff:192.0.2.1]/'):
+            self.assertTrue(radar.is_safe_https_url(url), url)
+        for url in ('https://[not-an-ip]/', 'https://[::1', 'https://[]/', 'https://[fe80::1%eth0]/', 'https://[v1.fe80::a+en1]/', 'https://user@[::1]/'):
+            self.assertFalse(radar.is_safe_https_url(url), url)
+
+
 if __name__ == '__main__':
     unittest.main()

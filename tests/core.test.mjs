@@ -161,7 +161,7 @@ test('summary ignores prototype status names', () => {
 test('HTTPS check accepts IDN hosts and rejects invalid ports', () => {
   assert.equal(core.isSafeHttpsUrl('https://例子.测试/path'), true);
   assert.equal(core.isSafeHttpsUrl('https://xn--fsqu00a.xn--0zwm56d/'), true);
-  for (const url of ['https://example.com:99999/', 'https://example.com:abc/', 'https://[::1]/', 'https://user@例子.测试/']) {
+  for (const url of ['https://example.com:99999/', 'https://example.com:abc/', 'https://user@例子.测试/']) {
     assert.equal(core.isSafeHttpsUrl(url), false, url);
   }
   assert.equal(core.isSafeHttpsUrl('https://example.com:8443/x'), true);
@@ -178,4 +178,20 @@ test('sanitizeState gives embedded cards with numeric, missing or duplicate ids 
   assert.ok(ids.every(id => typeof id === 'string' && id.length > 0));
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(typeof cleaned.growth[0].id, 'string');
+});
+
+test('HTTPS check accepts browser-usable IPv6 literals and keeps them in sanitized state', () => {
+  for (const url of ['https://[::1]/', 'https://[2001:db8::1]/docs', 'https://[2001:db8::1]:8443/x', 'https://[::1]:/', 'https://[::ffff:192.0.2.1]/']) {
+    assert.equal(core.isSafeHttpsUrl(url), true, url);
+  }
+  for (const url of ['https://[not-an-ip]/', 'https://[::1', 'https://[]/', 'https://[::1]:99999/', 'https://[::1]:abc/', 'https://[2001:db8::1]extra/', 'https://[fe80::1%eth0]/', 'https://[v1.fe80::a+en1]/', 'https://user@[::1]/']) {
+    assert.equal(core.isSafeHttpsUrl(url), false, url);
+  }
+  const fallback = { config: { name: 'demo' }, opportunities: [], growth: [] };
+  const cleaned = core.sanitizeState({
+    config: { name: 'x' },
+    opportunities: [{ id: 'v6', name: 'IPv6', source: { label: '公开来源', url: 'https://[2001:db8::1]/docs' }, status: 'pending' }],
+    growth: []
+  }, fallback);
+  assert.equal(cleaned.opportunities[0].source.url, 'https://[2001:db8::1]/docs');
 });
