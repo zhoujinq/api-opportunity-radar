@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import math
 import re
 import shutil
 import sys
@@ -18,6 +19,9 @@ FONT_DIR = SKILL_DIR / 'assets' / 'fonts'
 STATUS_LABELS = {'pending': '待人工审核', 'follow': '进入跟进', 'hold': '暂缓'}
 HTTPS_URL_RE = re.compile(r'^https://\S+$', re.IGNORECASE)
 UNSAFE_URL_CHARS = re.compile(r'[\s<>"\'`\\\\]')
+SURROGATE_RE = re.compile('[\ud800-\udfff]')
+SIMPLE_KEY_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+MAX_JSON_DEPTH = 100
 MARKDOWN_SPECIALS = re.compile(r'([\\\\`*_{}\[\]<>#|])')
 
 
@@ -103,6 +107,43 @@ def check_ids(items: list[Any], label: str) -> list[str]:
     return errors
 
 
+def is_nonempty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_json_export(data: dict[str, Any]) -> list[str]:
+    """Reject values that cannot be written as UTF-8 and embedded as strict JSON."""
+    errors: list[str] = []
+    stack = [(data[name], name, 1) for name in reversed(('config', 'opportunities', 'growth'))]
+    while stack:
+        value, path, depth = stack.pop()
+        if isinstance(value, str):
+            if SURROGATE_RE.search(value):
+                errors.append(f'{path}: unpaired Unicode surrogate cannot be written as UTF-8')
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                errors.append(f'{path}: expected a finite number')
+        elif isinstance(value, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                errors.append(f'{path}: JSON nesting exceeds {MAX_JSON_DEPTH} levels')
+                continue
+            children = []
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if SIMPLE_KEY_RE.fullmatch(key):
+                        child_path = f'{path}.{key}'
+                    else:
+                        quoted = json.dumps(key, ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
+                        child_path = f'{path}[{quoted}]'
+                    if SURROGATE_RE.search(key):
+                        errors.append(f'{child_path}: key contains unpaired Unicode surrogate; cannot be written as UTF-8')
+                    children.append((child, child_path, depth + 1))
+            else:
+                children = [(child, f'{path}[{index}]', depth + 1) for index, child in enumerate(value)]
+            stack.extend(reversed(children))
+    return errors
+
+
 def validate_workspace(root: Path) -> list[str]:
     root = Path(root)
     errors: list[str] = []
@@ -121,7 +162,7 @@ def validate_workspace(root: Path) -> list[str]:
         errors.append('config')
     else:
         for key in ('name', 'focus', 'period'):
-            if not str(config.get(key, '') or '').strip():
+            if not is_nonempty_text(config.get(key)):
                 errors.append(f'config.{key}')
         raw_limit = config.get('maxCards')
         if isinstance(raw_limit, bool):
@@ -133,7 +174,7 @@ def validate_workspace(root: Path) -> list[str]:
                     limit = parsed
                 else:
                     errors.append('config.maxCards')
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 errors.append('config.maxCards')
 
     if not isinstance(opportunities, list):
@@ -146,12 +187,16 @@ def validate_workspace(root: Path) -> list[str]:
                 errors.append(f'opportunities[{index}]')
                 continue
             for key in ('name', 'signal', 'hypothesis', 'buyer', 'nextAction'):
-                if not str(item.get(key, '') or '').strip():
+                if not is_nonempty_text(item.get(key)):
                     errors.append(f'opportunities[{index}].{key}')
             source = item.get('source')
-            url = str(source.get('url', '') or '').strip() if isinstance(source, dict) else ''
-            if not is_safe_https_url(url):
+            url = source.get('url') if isinstance(source, dict) else None
+            if not isinstance(url, str) or not is_safe_https_url(url):
                 errors.append(f'opportunities[{index}].source.url')
+            if isinstance(source, dict):
+                label = source.get('label')
+                if label is not None and not isinstance(label, str):
+                    errors.append(f'opportunities[{index}].source.label: expected a string')
             status = item.get('status', 'pending')
             if not isinstance(status, str) or status not in STATUS_LABELS:
                 errors.append(f'opportunities[{index}].status')
@@ -165,12 +210,13 @@ def validate_workspace(root: Path) -> list[str]:
                 errors.append(f'growth[{index}]')
                 continue
             for key in ('lesson', 'project', 'conversation', 'evidence', 'businessLink', 'nextExperiment'):
-                if not str(item.get(key, '') or '').strip():
+                if not is_nonempty_text(item.get(key)):
                     errors.append(f'growth[{index}].{key}')
             if 'rawTranscript' in item:
                 errors.append(f'growth[{index}].rawTranscript')
         errors.extend(check_ids(growth, 'growth'))
 
+    errors.extend(check_json_export(data))
     return errors
 
 
@@ -217,8 +263,10 @@ def write_report(root: Path, output: Path) -> None:
     same_file = output.exists() and any(source.exists() and output.samefile(source) for source in sources)
     if output.resolve() in protected or same_file:
         raise ValueError(f'Refusing to overwrite workspace data file: {output}')
+    report = build_report(load_workspace(root))
+    report.encode('utf-8')
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(build_report(load_workspace(root)), encoding='utf-8')
+    output.write_text(report, encoding='utf-8')
 
 
 def write_site(root: Path, output: Path) -> None:
@@ -226,11 +274,10 @@ def write_site(root: Path, output: Path) -> None:
     if errors:
         raise ValueError('Invalid workspace: ' + ', '.join(errors))
     output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
     data = load_workspace(root)
     payload = (
-        json.dumps(data, ensure_ascii=False)
-        .replace('</', '<\\/')
+        json.dumps(data, ensure_ascii=False, allow_nan=False)
+        .replace('<', '\\u003c')
         .replace('\u2028', '\\u2028')
         .replace('\u2029', '\\u2029')
     )
@@ -243,6 +290,8 @@ def write_site(root: Path, output: Path) -> None:
     )
     if replacements != 1:
         raise ValueError('Site template is missing the INITIAL_DATA block')
+    html.encode('utf-8')
+    output.mkdir(parents=True, exist_ok=True)
     (output / 'index.html').write_text(html, encoding='utf-8')
     shutil.copytree(FONT_DIR, output / 'assets' / 'fonts', dirs_exist_ok=True)
 
