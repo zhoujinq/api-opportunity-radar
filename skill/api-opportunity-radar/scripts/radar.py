@@ -111,6 +111,13 @@ def is_nonempty_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def field_path(path: str, key: str) -> str:
+    if SIMPLE_KEY_RE.fullmatch(key):
+        return f'{path}.{key}'
+    quoted = json.dumps(key, ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
+    return f'{path}[{quoted}]'
+
+
 def check_json_export(data: dict[str, Any]) -> list[str]:
     """Reject values that cannot be written as UTF-8 and embedded as strict JSON."""
     errors: list[str] = []
@@ -120,8 +127,13 @@ def check_json_export(data: dict[str, Any]) -> list[str]:
         if isinstance(value, str):
             if SURROGATE_RE.search(value):
                 errors.append(f'{path}: unpaired Unicode surrogate cannot be written as UTF-8')
-        elif isinstance(value, float):
-            if not math.isfinite(value):
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                finite = math.isfinite(value)
+            except OverflowError:
+                # Integers beyond the double-precision range become Infinity in the browser.
+                finite = False
+            if not finite:
                 errors.append(f'{path}: expected a finite number')
         elif isinstance(value, (dict, list)):
             if depth > MAX_JSON_DEPTH:
@@ -130,11 +142,7 @@ def check_json_export(data: dict[str, Any]) -> list[str]:
             children = []
             if isinstance(value, dict):
                 for key, child in value.items():
-                    if SIMPLE_KEY_RE.fullmatch(key):
-                        child_path = f'{path}.{key}'
-                    else:
-                        quoted = json.dumps(key, ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
-                        child_path = f'{path}[{quoted}]'
+                    child_path = field_path(path, key)
                     if SURROGATE_RE.search(key):
                         errors.append(f'{child_path}: key contains unpaired Unicode surrogate; cannot be written as UTF-8')
                     children.append((child, child_path, depth + 1))
@@ -200,6 +208,16 @@ def validate_workspace(root: Path) -> list[str]:
             status = item.get('status', 'pending')
             if not isinstance(status, str) or status not in STATUS_LABELS:
                 errors.append(f'opportunities[{index}].status')
+            if 'scores' in item:
+                scores = item['scores']
+                scores_path = f'opportunities[{index}].scores'
+                if not isinstance(scores, dict):
+                    errors.append(f'{scores_path}: expected an object')
+                else:
+                    for key, value in scores.items():
+                        # Comparisons also reject NaN, infinities and oversized integers without converting them.
+                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 5:
+                            errors.append(f'{field_path(scores_path, key)}: expected a finite number from 0 to 5')
         errors.extend(check_ids(opportunities, 'opportunities'))
 
     if not isinstance(growth, list):
