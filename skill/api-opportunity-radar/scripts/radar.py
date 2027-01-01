@@ -271,16 +271,50 @@ def build_report(data: dict[str, Any]) -> str:
     return '\n'.join(lines)
 
 
+WORKSPACE_DATA_FILES = ('config.json', 'opportunities.json', 'growth.json')
+
+
+def _workspace_sources(root: Path) -> list[Path]:
+    return [Path(root) / name for name in WORKSPACE_DATA_FILES]
+
+
+def _targets_workspace_data(root: Path, target: Path) -> bool:
+    """True when writing target would replace a workspace JSON file.
+
+    resolve() catches a symlink, including one whose name differs from the data
+    file. samefile() catches a hard link, which resolve() does not.
+    """
+    target = Path(target)
+    sources = _workspace_sources(root)
+    try:
+        resolved = target.resolve()
+    except (OSError, RuntimeError):
+        resolved = None
+    for source in sources:
+        try:
+            if resolved is not None and resolved == source.resolve():
+                return True
+        except (OSError, RuntimeError):
+            pass
+        try:
+            if source.exists() and (target.exists() or target.is_symlink()) and target.samefile(source):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _refuse_workspace_overwrite(root: Path, target: Path) -> None:
+    if _targets_workspace_data(root, target):
+        raise ValueError(f'Refusing to overwrite workspace data file: {target}')
+
+
 def write_report(root: Path, output: Path) -> None:
     errors = validate_workspace(root)
     if errors:
         raise ValueError('Invalid workspace: ' + ', '.join(errors))
     output = Path(output)
-    sources = [Path(root) / name for name in ('config.json', 'opportunities.json', 'growth.json')]
-    protected = {source.resolve() for source in sources}
-    same_file = output.exists() and any(source.exists() and output.samefile(source) for source in sources)
-    if output.resolve() in protected or same_file:
-        raise ValueError(f'Refusing to overwrite workspace data file: {output}')
+    _refuse_workspace_overwrite(root, output)
     report = build_report(load_workspace(root))
     report.encode('utf-8')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -309,6 +343,11 @@ def write_site(root: Path, output: Path) -> None:
     if replacements != 1:
         raise ValueError('Site template is missing the INITIAL_DATA block')
     html.encode('utf-8')
+    destinations = [output / 'index.html']
+    if FONT_DIR.is_dir():
+        destinations.extend(output / 'assets' / 'fonts' / item.name for item in FONT_DIR.iterdir() if item.is_file())
+    for destination in destinations:
+        _refuse_workspace_overwrite(root, destination)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'index.html').write_text(html, encoding='utf-8')
     shutil.copytree(FONT_DIR, output / 'assets' / 'fonts', dirs_exist_ok=True)
